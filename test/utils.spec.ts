@@ -837,6 +837,646 @@ describe('utils', () => {
       expect(mergedBufToString).to.equal('foobar');
     });
   });
+
+  describe('isOptionsHash', () => {
+    it('returns true for objects with recognized option keys', () => {
+      expect(utils.isOptionsHash({apiKey: 'sk_test_123'})).to.equal(true);
+      expect(utils.isOptionsHash({idempotencyKey: 'idem_123'})).to.equal(true);
+      expect(utils.isOptionsHash({stripeAccount: 'acct_123'})).to.equal(true);
+      expect(utils.isOptionsHash({apiVersion: '2024-01-01'})).to.equal(true);
+      expect(utils.isOptionsHash({maxNetworkRetries: 3})).to.equal(true);
+      expect(utils.isOptionsHash({timeout: 5000})).to.equal(true);
+      expect(utils.isOptionsHash({streaming: true})).to.equal(true);
+      expect(utils.isOptionsHash({stripeContext: 'ctx_123'})).to.equal(true);
+      expect(utils.isOptionsHash({headers: {}})).to.equal(true);
+      expect(utils.isOptionsHash({additionalHeaders: {}})).to.equal(true);
+    });
+
+    it('returns false for objects without recognized option keys', () => {
+      expect(utils.isOptionsHash({amount: 100})).to.equal(false);
+      expect(utils.isOptionsHash({currency: 'usd'})).to.equal(false);
+      expect(utils.isOptionsHash({})).to.equal(false);
+    });
+
+    it('returns falsy for non-object types', () => {
+      expect(utils.isOptionsHash(null)).to.not.be.ok;
+      expect(utils.isOptionsHash(undefined)).to.not.be.ok;
+      expect(utils.isOptionsHash('')).to.not.be.ok;
+      expect(utils.isOptionsHash(123)).to.not.be.ok;
+      expect(utils.isOptionsHash(true)).to.not.be.ok;
+    });
+
+    it('returns true when at least one recognized key is present among others', () => {
+      expect(
+        utils.isOptionsHash({amount: 100, apiKey: 'sk_test_123'})
+      ).to.equal(true);
+    });
+
+    it('does not match inherited properties', () => {
+      const parent = {apiKey: 'sk_test_123'};
+      const child = Object.create(parent);
+      child.amount = 100;
+      expect(utils.isOptionsHash(child)).to.equal(false);
+    });
+  });
+
+  describe('validateApiBase', () => {
+    it('returns true for valid base addresses', () => {
+      expect(utils.validateApiBase('api')).to.equal(true);
+      expect(utils.validateApiBase('files')).to.equal(true);
+      expect(utils.validateApiBase('connect')).to.equal(true);
+      expect(utils.validateApiBase('meter_events')).to.equal(true);
+    });
+
+    it('returns false for unknown string base addresses', () => {
+      expect(utils.validateApiBase('unknown')).to.equal(false);
+      expect(utils.validateApiBase('')).to.equal(false);
+      expect(utils.validateApiBase('https://api.stripe.com')).to.equal(false);
+    });
+
+    it('throws for non-string arguments', () => {
+      expect(() => utils.validateApiBase(123)).to.throw(
+        'API base must be a string'
+      );
+      expect(() => utils.validateApiBase(null)).to.throw(
+        'API base must be a string'
+      );
+      expect(() => utils.validateApiBase(undefined)).to.throw(
+        'API base must be a string'
+      );
+      expect(() => utils.validateApiBase({})).to.throw(
+        'API base must be a string'
+      );
+    });
+  });
+
+  describe('processOptions', () => {
+    it('returns defaults when options is undefined', () => {
+      const result = utils.processOptions(undefined);
+      expect(result.authenticator).to.equal(null);
+      expect(result.headers).to.deep.equal({});
+      expect(result.settings).to.deep.equal({});
+      expect(result.streaming).to.equal(false);
+      expect(result.apiBase).to.equal(null);
+    });
+
+    it('sets Authorization via authenticator when apiKey is provided', async () => {
+      const result = utils.processOptions({apiKey: 'sk_test_123'});
+      expect(result.authenticator).to.be.a('function');
+      const mockRequest = {headers: {}};
+      await result.authenticator(mockRequest);
+      expect(mockRequest.headers.Authorization).to.equal('Bearer sk_test_123');
+    });
+
+    it('sets Idempotency-Key header', () => {
+      const result = utils.processOptions({idempotencyKey: 'idem_abc'});
+      expect(result.headers['Idempotency-Key']).to.equal('idem_abc');
+    });
+
+    it('sets Stripe-Account header', () => {
+      const result = utils.processOptions({stripeAccount: 'acct_123'});
+      expect(result.headers['Stripe-Account']).to.equal('acct_123');
+    });
+
+    it('sets Stripe-Context header', () => {
+      const result = utils.processOptions({stripeContext: 'ctx_456'});
+      expect(result.headers['Stripe-Context']).to.equal('ctx_456');
+    });
+
+    it('throws when both stripeAccount and stripeContext are provided', () => {
+      expect(() =>
+        utils.processOptions({
+          stripeAccount: 'acct_123',
+          stripeContext: 'ctx_456',
+        })
+      ).to.throw("Can't specify both stripeAccount and stripeContext.");
+    });
+
+    it('sets Stripe-Version header from apiVersion', () => {
+      const result = utils.processOptions({apiVersion: '2024-06-20'});
+      expect(result.headers['Stripe-Version']).to.equal('2024-06-20');
+    });
+
+    it('sets maxNetworkRetries in settings', () => {
+      const result = utils.processOptions({maxNetworkRetries: 5});
+      expect(result.settings.maxNetworkRetries).to.equal(5);
+    });
+
+    it('ignores non-integer maxNetworkRetries', () => {
+      const result = utils.processOptions({maxNetworkRetries: 2.5});
+      expect(result.settings.maxNetworkRetries).to.equal(undefined);
+    });
+
+    it('sets timeout in settings', () => {
+      const result = utils.processOptions({timeout: 30000});
+      expect(result.settings.timeout).to.equal(30000);
+    });
+
+    it('ignores non-integer timeout', () => {
+      const result = utils.processOptions({timeout: 1.5});
+      expect(result.settings.timeout).to.equal(undefined);
+    });
+
+    it('accepts a custom authenticator function', () => {
+      const customAuth = (request) => {
+        request.headers.Authorization = 'Custom token_abc';
+        return Promise.resolve();
+      };
+      const result = utils.processOptions({authenticator: customAuth});
+      expect(result.authenticator).to.equal(customAuth);
+    });
+
+    it('throws when both apiKey and authenticator are provided', () => {
+      expect(() =>
+        utils.processOptions({
+          apiKey: 'sk_test_123',
+          authenticator: async () => {},
+        })
+      ).to.throw("Can't specify both apiKey and authenticator.");
+    });
+
+    it('throws when authenticator is not a function', () => {
+      expect(() =>
+        utils.processOptions({authenticator: 'not_a_function'})
+      ).to.throw('The authenticator must be a function');
+    });
+
+    it('merges custom headers', () => {
+      const result = utils.processOptions({
+        headers: {'X-Custom': 'value', 'X-Another': 'val2'},
+      });
+      expect(result.headers['X-Custom']).to.equal('value');
+      expect(result.headers['X-Another']).to.equal('val2');
+    });
+
+    it('sets streaming to true when provided', () => {
+      const result = utils.processOptions({streaming: true});
+      expect(result.streaming).to.equal(true);
+    });
+
+    it('handles multiple options simultaneously', () => {
+      const result = utils.processOptions({
+        apiKey: 'sk_test_multi',
+        idempotencyKey: 'idem_multi',
+        stripeAccount: 'acct_multi',
+        apiVersion: '2024-01-01',
+        maxNetworkRetries: 2,
+        timeout: 10000,
+        headers: {'X-Extra': 'extra'},
+        streaming: true,
+      });
+      expect(result.authenticator).to.be.a('function');
+      expect(result.headers['Idempotency-Key']).to.equal('idem_multi');
+      expect(result.headers['Stripe-Account']).to.equal('acct_multi');
+      expect(result.headers['Stripe-Version']).to.equal('2024-01-01');
+      expect(result.headers['X-Extra']).to.equal('extra');
+      expect(result.settings.maxNetworkRetries).to.equal(2);
+      expect(result.settings.timeout).to.equal(10000);
+      expect(result.streaming).to.equal(true);
+    });
+  });
+
+  describe('normalizeHeaders', () => {
+    it('normalizes header keys to Title-Case', () => {
+      expect(
+        utils.normalizeHeaders({
+          'content-type': 'application/json',
+          'x-custom-header': 'value',
+        })
+      ).to.deep.equal({
+        'Content-Type': 'application/json',
+        'X-Custom-Header': 'value',
+      });
+    });
+
+    it('returns null for null input', () => {
+      expect(utils.normalizeHeaders(null)).to.equal(null);
+    });
+
+    it('returns falsy input as-is for non-object types', () => {
+      expect(utils.normalizeHeaders(undefined)).to.equal(undefined);
+      expect(utils.normalizeHeaders(false)).to.equal(false);
+      expect(utils.normalizeHeaders(0)).to.equal(0);
+      expect(utils.normalizeHeaders('')).to.equal('');
+    });
+
+    it('handles already-normalized headers', () => {
+      expect(
+        utils.normalizeHeaders({'Content-Type': 'text/plain'})
+      ).to.deep.equal({'Content-Type': 'text/plain'});
+    });
+
+    it('handles all-uppercase headers', () => {
+      expect(
+        utils.normalizeHeaders({'CONTENT-TYPE': 'text/html'})
+      ).to.deep.equal({'Content-Type': 'text/html'});
+    });
+
+    it('handles single-word headers', () => {
+      expect(
+        utils.normalizeHeaders({authorization: 'Bearer tok'})
+      ).to.deep.equal({Authorization: 'Bearer tok'});
+    });
+
+    it('handles empty object', () => {
+      expect(utils.normalizeHeaders({})).to.deep.equal({});
+    });
+  });
+
+  describe('normalizeHeader', () => {
+    it('capitalizes first letter of each dash-separated segment', () => {
+      expect(utils.normalizeHeader('content-type')).to.equal('Content-Type');
+      expect(utils.normalizeHeader('x-forwarded-for')).to.equal(
+        'X-Forwarded-For'
+      );
+    });
+
+    it('lowercases remaining characters in each segment', () => {
+      expect(utils.normalizeHeader('CONTENT-TYPE')).to.equal('Content-Type');
+      expect(utils.normalizeHeader('X-CUSTOM-HEADER')).to.equal(
+        'X-Custom-Header'
+      );
+    });
+
+    it('handles single-word headers', () => {
+      expect(utils.normalizeHeader('authorization')).to.equal('Authorization');
+      expect(utils.normalizeHeader('HOST')).to.equal('Host');
+    });
+
+    it('handles empty string', () => {
+      expect(utils.normalizeHeader('')).to.equal('');
+    });
+
+    it('handles headers with multiple dashes', () => {
+      expect(utils.normalizeHeader('x-rate-limit-remaining')).to.equal(
+        'X-Rate-Limit-Remaining'
+      );
+    });
+  });
+
+  describe('pascalToCamelCase', () => {
+    it('converts PascalCase to camelCase', () => {
+      expect(utils.pascalToCamelCase('Customers')).to.equal('customers');
+      expect(utils.pascalToCamelCase('PaymentIntents')).to.equal(
+        'paymentIntents'
+      );
+      expect(utils.pascalToCamelCase('Balance')).to.equal('balance');
+    });
+
+    it('handles special case OAuth', () => {
+      expect(utils.pascalToCamelCase('OAuth')).to.equal('oauth');
+    });
+
+    it('handles single character names', () => {
+      expect(utils.pascalToCamelCase('A')).to.equal('a');
+    });
+
+    it('preserves already-camelCase input (lowercases first char)', () => {
+      expect(utils.pascalToCamelCase('alreadyCamel')).to.equal('alreadyCamel');
+    });
+  });
+
+  describe('emitWarning', () => {
+    it('emits a warning with the Stripe prefix', (done) => {
+      handleWarnings(
+        () => {
+          utils.emitWarning('Test warning message');
+        },
+        (message) => {
+          expect(message).to.include('Test warning message');
+          done();
+        }
+      );
+    });
+
+    it('emits different warning messages', (done) => {
+      handleWarnings(
+        () => {
+          utils.emitWarning('Another warning');
+        },
+        (message) => {
+          expect(message).to.include('Another warning');
+          done();
+        }
+      );
+    });
+  });
+
+  describe('isObject', () => {
+    it('returns true for plain objects', () => {
+      expect(utils.isObject({})).to.equal(true);
+      expect(utils.isObject({a: 1})).to.equal(true);
+    });
+
+    it('returns true for arrays', () => {
+      expect(utils.isObject([])).to.equal(true);
+      expect(utils.isObject([1, 2, 3])).to.equal(true);
+    });
+
+    it('returns true for functions', () => {
+      expect(utils.isObject(() => {})).to.equal(true);
+      expect(
+        utils.isObject(function namedFn() {
+          /* noop */
+        })
+      ).to.equal(true);
+    });
+
+    it('returns true for class instances', () => {
+      expect(utils.isObject(new Date())).to.equal(true);
+      expect(utils.isObject(new RegExp(''))).to.equal(true);
+    });
+
+    it('returns false for null', () => {
+      expect(utils.isObject(null)).to.equal(false);
+    });
+
+    it('returns false for primitives', () => {
+      expect(utils.isObject(undefined)).to.equal(false);
+      expect(utils.isObject(0)).to.equal(false);
+      expect(utils.isObject('')).to.equal(false);
+      expect(utils.isObject(false)).to.equal(false);
+      expect(utils.isObject(42)).to.equal(false);
+      expect(utils.isObject('string')).to.equal(false);
+    });
+  });
+
+  describe('determineProcessUserAgentProperties', () => {
+    it('returns lang_version matching process.version', () => {
+      const result = utils.determineProcessUserAgentProperties();
+      expect(result).to.have.property('lang_version');
+      expect(result.lang_version).to.equal(process.version);
+    });
+  });
+
+  describe('detectAIAgent', () => {
+    it('returns agent name when matching env var is set', () => {
+      expect(utils.detectAIAgent({CLAUDECODE: '1'})).to.equal('claude_code');
+      expect(utils.detectAIAgent({CURSOR_AGENT: 'true'})).to.equal('cursor');
+      expect(utils.detectAIAgent({CLINE_ACTIVE: 'yes'})).to.equal('cline');
+    });
+
+    it('returns empty string when no matching env var is set', () => {
+      expect(utils.detectAIAgent({})).to.equal('');
+      expect(utils.detectAIAgent({UNRELATED_VAR: '1'})).to.equal('');
+    });
+
+    it('returns the first matching agent when multiple are set', () => {
+      const result = utils.detectAIAgent({
+        CLAUDECODE: '1',
+        CURSOR_AGENT: '1',
+      });
+      // CLAUDECODE appears before CURSOR_AGENT in the AI_AGENTS list
+      expect(result).to.equal('claude_code');
+    });
+
+    it('ignores env vars with empty string values', () => {
+      expect(utils.detectAIAgent({CLAUDECODE: ''})).to.equal('');
+    });
+
+    it('ignores env vars with undefined values', () => {
+      expect(utils.detectAIAgent({CLAUDECODE: undefined})).to.equal('');
+    });
+
+    it('detects codex from any of its multiple env vars', () => {
+      expect(utils.detectAIAgent({CODEX_SANDBOX: '1'})).to.equal('codex_cli');
+      expect(utils.detectAIAgent({CODEX_THREAD_ID: 'abc'})).to.equal(
+        'codex_cli'
+      );
+      expect(
+        utils.detectAIAgent({CODEX_SANDBOX_NETWORK_DISABLED: '1'})
+      ).to.equal('codex_cli');
+      expect(utils.detectAIAgent({CODEX_CI: 'true'})).to.equal('codex_cli');
+    });
+  });
+
+  describe('createApiKeyAuthenticator', () => {
+    it('returns an authenticator that sets Bearer token', async () => {
+      const auth = utils.createApiKeyAuthenticator('sk_test_xyz');
+      const request = {headers: {}};
+      await auth(request);
+      expect(request.headers.Authorization).to.equal('Bearer sk_test_xyz');
+    });
+
+    it('exposes _apiKey for testing', () => {
+      const auth = utils.createApiKeyAuthenticator('sk_test_abc');
+      expect(auth._apiKey).to.equal('sk_test_abc');
+    });
+
+    it('returns a promise that resolves', () => {
+      const auth = utils.createApiKeyAuthenticator('sk_test_promise');
+      const result = auth({headers: {}});
+      expect(result).to.be.an.instanceOf(Promise);
+    });
+
+    it('handles empty api key', async () => {
+      const auth = utils.createApiKeyAuthenticator('');
+      const request = {headers: {}};
+      await auth(request);
+      expect(request.headers.Authorization).to.equal('Bearer ');
+    });
+
+    it('handles keys with special characters', async () => {
+      const key = 'sk_test_4eC39HqLyjWDarjtT1zdp7dc';
+      const auth = utils.createApiKeyAuthenticator(key);
+      const request = {headers: {}};
+      await auth(request);
+      expect(request.headers.Authorization).to.equal('Bearer ' + key);
+    });
+  });
+
+  describe('jsonStringifyRequestData', () => {
+    it('stringifies basic objects', () => {
+      expect(
+        utils.jsonStringifyRequestData({amount: 100, currency: 'usd'})
+      ).to.equal('{"amount":100,"currency":"usd"}');
+    });
+
+    it('converts Date objects to Unix timestamps', () => {
+      const date = new Date('2009-02-13T23:31:30Z');
+      const result = JSON.parse(
+        utils.jsonStringifyRequestData({created: date})
+      );
+      expect(result.created).to.equal('1234567890');
+    });
+
+    it('handles nested Date objects', () => {
+      const data = {
+        filter: {
+          start: new Date('2024-01-01T00:00:00Z'),
+          end: new Date('2024-12-31T23:59:59Z'),
+        },
+      };
+      const result = JSON.parse(utils.jsonStringifyRequestData(data));
+      expect(result.filter.start).to.equal('1704067200');
+      expect(result.filter.end).to.equal('1735689599');
+    });
+
+    it('handles strings', () => {
+      expect(utils.jsonStringifyRequestData('already a string')).to.equal(
+        '"already a string"'
+      );
+    });
+
+    it('handles null values', () => {
+      expect(utils.jsonStringifyRequestData({key: null})).to.equal(
+        '{"key":null}'
+      );
+    });
+
+    it('handles arrays', () => {
+      expect(utils.jsonStringifyRequestData({items: [1, 2, 3]})).to.equal(
+        '{"items":[1,2,3]}'
+      );
+    });
+
+    it('handles empty objects', () => {
+      expect(utils.jsonStringifyRequestData({})).to.equal('{}');
+    });
+
+    it('handles boolean values', () => {
+      expect(
+        utils.jsonStringifyRequestData({active: true, deleted: false})
+      ).to.equal('{"active":true,"deleted":false}');
+    });
+
+    it('handles Date objects in arrays', () => {
+      const data = {
+        dates: [
+          new Date('2024-01-01T00:00:00Z'),
+          new Date('2024-06-15T12:00:00Z'),
+        ],
+      };
+      const result = JSON.parse(utils.jsonStringifyRequestData(data));
+      expect(result.dates[0]).to.equal('1704067200');
+      expect(result.dates[1]).to.equal('1718452800');
+    });
+  });
+
+  describe('getAPIMode', () => {
+    it('returns v2 for paths starting with /v2', () => {
+      expect(utils.getAPIMode('/v2/billing/meter_events')).to.equal('v2');
+      expect(utils.getAPIMode('/v2/core/events')).to.equal('v2');
+      expect(utils.getAPIMode('/v2')).to.equal('v2');
+    });
+
+    it('returns v1 for paths starting with /v1', () => {
+      expect(utils.getAPIMode('/v1/customers')).to.equal('v1');
+      expect(utils.getAPIMode('/v1/charges')).to.equal('v1');
+    });
+
+    it('returns v1 for paths not starting with /v2', () => {
+      expect(utils.getAPIMode('/v3/something')).to.equal('v1');
+      expect(utils.getAPIMode('/other/path')).to.equal('v1');
+    });
+
+    it('returns v1 for undefined path', () => {
+      expect(utils.getAPIMode(undefined)).to.equal('v1');
+    });
+
+    it('returns v1 for empty string', () => {
+      expect(utils.getAPIMode('')).to.equal('v1');
+    });
+
+    it('does not match v2 in the middle of a path', () => {
+      expect(utils.getAPIMode('/v1/v2/nested')).to.equal('v1');
+    });
+  });
+
+  describe('parseHttpHeaderAsString', () => {
+    it('returns a string header as-is', () => {
+      expect(utils.parseHttpHeaderAsString('value')).to.equal('value');
+    });
+
+    it('joins array headers with comma-space', () => {
+      expect(utils.parseHttpHeaderAsString(['val1', 'val2', 'val3'])).to.equal(
+        'val1, val2, val3'
+      );
+    });
+
+    it('converts number headers to string', () => {
+      expect(utils.parseHttpHeaderAsString(200)).to.equal('200');
+    });
+
+    it('handles single-element arrays', () => {
+      expect(utils.parseHttpHeaderAsString(['only'])).to.equal('only');
+    });
+
+    it('handles empty string', () => {
+      expect(utils.parseHttpHeaderAsString('')).to.equal('');
+    });
+  });
+
+  describe('parseHttpHeaderAsNumber', () => {
+    it('returns a number header directly', () => {
+      expect(utils.parseHttpHeaderAsNumber(42)).to.equal(42);
+    });
+
+    it('converts a string header to number', () => {
+      expect(utils.parseHttpHeaderAsNumber('200')).to.equal(200);
+    });
+
+    it('uses first element of array headers', () => {
+      expect(utils.parseHttpHeaderAsNumber(['100', '200'])).to.equal(100);
+    });
+
+    it('returns NaN for non-numeric strings', () => {
+      expect(utils.parseHttpHeaderAsNumber('not-a-number')).to.be.NaN;
+    });
+
+    it('handles numeric string in array', () => {
+      expect(utils.parseHttpHeaderAsNumber(['42'])).to.equal(42);
+    });
+
+    it('handles zero', () => {
+      expect(utils.parseHttpHeaderAsNumber(0)).to.equal(0);
+      expect(utils.parseHttpHeaderAsNumber('0')).to.equal(0);
+    });
+  });
+
+  describe('parseHeadersForFetch', () => {
+    it('converts headers object to array of [key, value] pairs', () => {
+      const result = utils.parseHeadersForFetch({
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer tok',
+      });
+      expect(result).to.deep.equal([
+        ['Content-Type', 'application/json'],
+        ['Authorization', 'Bearer tok'],
+      ]);
+    });
+
+    it('joins array header values with comma-space', () => {
+      const result = utils.parseHeadersForFetch({
+        Accept: ['text/html', 'application/json'],
+      });
+      expect(result).to.deep.equal([['Accept', 'text/html, application/json']]);
+    });
+
+    it('converts number header values to strings', () => {
+      const result = utils.parseHeadersForFetch({
+        'Content-Length': 1234,
+      });
+      expect(result).to.deep.equal([['Content-Length', '1234']]);
+    });
+
+    it('handles empty headers object', () => {
+      expect(utils.parseHeadersForFetch({})).to.deep.equal([]);
+    });
+
+    it('handles mixed header value types', () => {
+      const result = utils.parseHeadersForFetch({
+        'X-String': 'str',
+        'X-Number': 42,
+        'X-Array': ['a', 'b'],
+      });
+      expect(result).to.deep.equal([
+        ['X-String', 'str'],
+        ['X-Number', '42'],
+        ['X-Array', 'a, b'],
+      ]);
+    });
+  });
 });
 
 function handleWarnings(doWithShimmedConsoleWarn, onWarn): void {
